@@ -21,6 +21,7 @@ namespace ScreenLine
         // 隔天下绳：新的一天开始后，之前上绳的图片自动取下到篮子。旧配置没有这一项，读取时保持默认开启。
         public bool AutoTakeDown { get; set; }
         public bool HoverPreview { get; set; }
+        public bool SilentStartup { get; set; }
         public bool RevealOnTopPush { get; set; }
         public bool RevealOnTopHover { get; set; }
         public bool ToggleShortcut { get; set; }

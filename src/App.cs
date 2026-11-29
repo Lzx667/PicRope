@@ -54,6 +54,7 @@ namespace ScreenLine
         readonly DispatcherTimer updateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         readonly MenuItem updateMenu;
         readonly bool automaticUpdates;
+        readonly bool silentStartup;
         UpdateRelease availableUpdate;
         UpdateWindow updateWindow;
         bool checkingUpdates, disposed;
@@ -61,9 +62,10 @@ namespace ScreenLine
         int textClipboardVersion;
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
-        public DesktopController(StateStore store, string screenshots, bool automaticUpdates = true)
+        public DesktopController(StateStore store, string screenshots, bool automaticUpdates = true, bool silentStartup = false)
         {
             this.automaticUpdates = automaticUpdates;
+            this.silentStartup = silentStartup;
             Gallery = new Gallery(store);
             Texts = new TextCollection(store);
             Captures = new CapturePipeline(Gallery, Application.Current.Dispatcher, screenshots);
@@ -168,6 +170,16 @@ namespace ScreenLine
             });
             startup.IsCheckable = true;
             using (var key = Registry.CurrentUser.OpenSubKey(RunKey)) startup.IsChecked = key != null && key.GetValue("PicRope") != null;
+            MenuItem silent = null;
+            silent = more.AddAction("静默启动", "silent", delegate
+            {
+                bool previous = store.State.SilentStartup;
+                store.State.SilentStartup = silent.IsChecked;
+                try { store.Save(); }
+                catch (Exception error) { store.State.SilentStartup = previous; silent.IsChecked = previous; store.Log(error); Notice("静默启动设置保存失败"); }
+            });
+            silent.IsCheckable = true;
+            silent.IsChecked = store.State.SilentStartup;
             updateMenu = more.AddAction("检查更新…", "save", async delegate { await CheckForUpdates(true); });
             updateMenu.InputGestureText = "v" + AppUpdates.CurrentVersion;
             updateTimer.Tick += async delegate { updateTimer.Interval = TimeSpan.FromHours(12); await CheckForUpdates(false); };
@@ -191,7 +203,7 @@ namespace ScreenLine
         public async Task Start()
         {
             Shelf.Show();
-            Shelf.Reveal(true, false, 4);
+            if (!silentStartup && !Gallery.Store.State.SilentStartup) Shelf.Reveal(true, false, 4);
             await Captures.Start();
             TakeDownPreviousDay();
             nextDay = RopeDay.Start(DateTime.Now).AddDays(1);
@@ -598,16 +610,17 @@ namespace ScreenLine
         public static void Main(string[] arguments)
         {
             if (Array.IndexOf(arguments, "--quit") >= 0) { WindowsNative.RequestExit(); return; }
+            bool silent = Array.IndexOf(arguments, "--silent") >= 0;
             bool first;
             using (var instance = new Mutex(true, @"Local\TangHao.ScreenLine.Windows", out first))
             {
-                if (!first) { WindowsNative.ShowExisting(); return; }
+                if (!first) { if (!silent) WindowsNative.ShowExisting(); return; }
                 var store = new StateStore(StateStore.DefaultRoot);
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 LightTheme.Install(app, Array.IndexOf(arguments, "--software-render") >= 0);
                 DesktopController controller = null;
                 app.DispatcherUnhandledException += delegate(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs args) { store.Log(args.Exception); args.Handled = true; };
-                app.Startup += async delegate { controller = new DesktopController(store, WindowsNative.ScreenshotFolder()); await controller.Start(); };
+                app.Startup += async delegate { controller = new DesktopController(store, WindowsNative.ScreenshotFolder(), true, silent); await controller.Start(); };
                 app.Exit += delegate { if (controller != null) controller.Dispose(); };
                 app.Run();
             }

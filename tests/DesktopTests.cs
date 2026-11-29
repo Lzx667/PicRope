@@ -49,8 +49,9 @@ namespace ScreenLine.Tests
             }
             bool topHoverOnly = arguments.Contains("--top-hover");
             bool takeDownOnly = arguments.Contains("--take-down");
+            bool silentStartupOnly = arguments.Contains("--silent-startup");
             bool menuInputProbe = arguments.Contains("--menu-input-probe");
-            bool passiveInput = topHoverOnly || takeDownOnly || menuInputProbe || arguments.Contains("--scroll-bounds") || arguments.Contains("--basket-appearance") || arguments.Contains("--basket-motion");
+            bool passiveInput = topHoverOnly || takeDownOnly || silentStartupOnly || menuInputProbe || arguments.Contains("--scroll-bounds") || arguments.Contains("--basket-appearance") || arguments.Contains("--basket-motion");
             var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             LightTheme.Install(application);
             application.DispatcherUnhandledException += delegate(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs args)
@@ -65,6 +66,7 @@ namespace ScreenLine.Tests
                 {
                     if (topHoverOnly) CheckTopHoverMenu();
                     else if (takeDownOnly) await CheckTakeDown();
+                    else if (silentStartupOnly) await CheckSilentStartup();
                     else if (menuInputProbe) await CheckMenuInputProbe();
                     else await Run(arguments.Contains("--caption-motion"), arguments.Contains("--visibility"), arguments.Contains("--menus"), arguments.Contains("--editor"), arguments.Contains("--discard"), arguments.Contains("--shelf-motion"), arguments.Contains("--pins"), arguments.Contains("--themes"), arguments.Contains("--copied"), arguments.Contains("--wind"), arguments.Contains("--basket"), arguments.Contains("--scroll-bounds"), arguments.Contains("--basket-appearance"), arguments.Contains("--basket-motion"));
                     Console.WriteLine(Environment.ExitCode == 2 ? "桌面测试：跳过物理输入验证" : "桌面测试：" + checks + " 项通过");
@@ -89,6 +91,43 @@ namespace ScreenLine.Tests
         }
 
         static MenuItem RevealItem(LightMenu more, string header) { return more.Items.OfType<MenuItem>().Single(item => item.Header as string == header); }
+
+        static async Task CheckSilentStartup()
+        {
+            string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "test-data", "desktop-" + Guid.NewGuid().ToString("N"));
+            string watched = Path.Combine(root, "WindowsScreenshots"); Directory.CreateDirectory(watched);
+            var store = new StateStore(Path.Combine(root, "profile"));
+            controller = new DesktopController(store, watched, false);
+            var silent = RevealItem(controller.TrayMenu.MoreMenu, "静默启动");
+            Check(silent.IsCheckable && !silent.IsChecked && !store.State.SilentStartup, "静默启动默认关闭");
+            await controller.Start();
+            Check(controller.Shelf.Revealed, "未开启静默启动时，启动默认弹出挂绳");
+            silent.IsChecked = true; silent.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check(silent.IsChecked && store.State.SilentStartup && new StateStore(store.Root).State.SilentStartup, "勾选静默启动后立即保存");
+            foreach (var notice in Application.Current.Windows.OfType<LightNotice>().ToArray()) notice.Close();
+            using (var locked = new FileStream(Path.Combine(store.Root, "state.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                silent.IsChecked = false; silent.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            }
+            Check(silent.IsChecked && store.State.SilentStartup && new StateStore(store.Root).State.SilentStartup, "静默启动保存失败后恢复勾选与配置");
+            Check(Application.Current.Windows.OfType<LightNotice>().Any(), "静默启动保存失败时显示提示");
+            foreach (var notice in Application.Current.Windows.OfType<LightNotice>().ToArray()) notice.Close();
+            controller.Dispose();
+            store = new StateStore(store.Root); controller = new DesktopController(store, watched, false);
+            silent = RevealItem(controller.TrayMenu.MoreMenu, "静默启动");
+            Check(silent.IsChecked && store.State.SilentStartup, "重启后保留静默启动勾选状态");
+            await controller.Start();
+            Check(!controller.Shelf.Revealed, "开启静默启动后，启动时不弹出挂绳");
+            controller.Shelf.Toggle();
+            Check(controller.Shelf.Revealed, "静默启动后仍可正常手动展开挂绳");
+            silent.IsChecked = false; silent.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check(!silent.IsChecked && !store.State.SilentStartup && !new StateStore(store.Root).State.SilentStartup, "取消勾选静默启动并保存");
+            controller.Dispose();
+            store = new StateStore(store.Root); controller = new DesktopController(store, watched, false, true);
+            await controller.Start();
+            Check(!controller.Shelf.Revealed, "传入 --silent 参数时，即使未勾选静默启动也不弹出挂绳");
+            controller.Dispose(); controller = null;
+        }
 
         // 只分发菜单事件并离屏渲染，不读取剪贴板、不移动鼠标或激活窗口。
         static void CheckTopHoverMenu()
@@ -2202,10 +2241,11 @@ namespace ScreenLine.Tests
             Point bottomRight = trayMenu.PointToScreen(new Point(trayMenu.ActualWidth, trayMenu.ActualHeight));
             Check(topLeft.X >= screen.Bounds.Left && topLeft.Y >= screen.Bounds.Top
                 && bottomRight.X <= screen.Bounds.Right + 1 && bottomRight.Y <= screen.Bounds.Bottom + 1, "屏幕右下角的托盘菜单完整显示，没有超出屏幕");
-            // 9 个原有入口，加「Ctrl+Alt+T 显示/收起」和两种悬停位置中的「左上角」一项。
-            Check(trayMenu.MoreMenu.Items.OfType<MenuItem>().Count(x => x.IsEnabled) == 11
+            // 原有入口加「Ctrl+Alt+T 显示/收起」「鼠标顶边连推两下展开」「静默启动」等开关。
+            Check(trayMenu.MoreMenu.Items.OfType<MenuItem>().Count(x => x.IsEnabled) == 12
                 && trayMenu.MoreMenu.Items.OfType<MenuItem>().Any(item => item.Header as string == "区域截图")
-                && trayMenu.MoreMenu.Items.OfType<MenuItem>().Any(item => item.Header as string == "截图快捷键…"), "更多操作保留原入口并提供区域截图与快捷键设置");
+                && trayMenu.MoreMenu.Items.OfType<MenuItem>().Any(item => item.Header as string == "截图快捷键…")
+                && trayMenu.MoreMenu.Items.OfType<MenuItem>().Any(item => item.Header as string == "静默启动"), "更多操作保留原入口并提供区域截图、快捷键与静默启动设置");
             Check(trayMenu.ScreenButton.IsVisible && trayMenu.ScreenMode.Text == "跟随鼠标", "显示屏幕入口直接呈现当前模式");
             await ClickMenu(trayMenu.ScreenButton);
             await Until(() => trayMenu.ScreenMenu.IsOpen && trayMenu.ScreenMenu.ActualHeight > 0);
@@ -2338,6 +2378,26 @@ namespace ScreenLine.Tests
             await ClickMenu(card.ActionMenu.BulkActions[ShotAction.RemoveAll]);
             Check(!controller.Gallery.Contains(path) && controller.Gallery.Collected.Any(item => item.Path == path) && File.Exists(path),
                 "实际鼠标悬停子菜单并取下全部，图片仍保留在篮子和磁盘");
+            await ReopenMoreMenu(screen);
+            var silentItem = RevealItem(more, "静默启动");
+            Check(silentItem.IsCheckable && !silentItem.IsChecked && !store.State.SilentStartup, "静默启动默认关闭");
+            await ClickMenu(silentItem);
+            Check(silentItem.IsChecked && store.State.SilentStartup && new StateStore(store.Root).State.SilentStartup, "点击静默启动立即勾选并保存");
+            using (var silentController = new DesktopController(new StateStore(store.Root), Path.Combine(store.Root, "Shots"), false))
+            {
+                await silentController.Start();
+                Check(!silentController.Shelf.Revealed, "开启静默启动后，启动时不自动弹出挂绳");
+                silentController.Shelf.Toggle();
+                Check(silentController.Shelf.Revealed, "静默启动后仍可手动展开挂绳");
+            }
+            await ReopenMoreMenu(screen);
+            await ClickMenu(silentItem);
+            Check(!silentItem.IsChecked && !store.State.SilentStartup && !new StateStore(store.Root).State.SilentStartup, "再次点击可关闭静默启动并保存");
+            using (var cliSilentController = new DesktopController(new StateStore(store.Root), Path.Combine(store.Root, "Shots"), false, true))
+            {
+                await cliSilentController.Start();
+                Check(!cliSilentController.Shelf.Revealed, "传入 --silent 参数时，即使未勾选静默启动也不弹出挂绳");
+            }
         }
 
         static async Task ReopenMoreMenu(Forms.Screen screen)

@@ -400,6 +400,16 @@ namespace ScreenLine.Tests
                 var legacy = new StateStore(store.Root);
                 Check(legacy.State.ToggleShortcut && !legacy.State.RevealOnTopHover);
             });
+            Run("静默启动默认关闭，可保存恢复且旧配置兼容", delegate
+            {
+                var store = new StateStore(Path.Combine(root, "silent-startup-profile"));
+                Check(!store.State.SilentStartup);
+                store.State.SilentStartup = true; store.Save();
+                Check(new StateStore(store.Root).State.SilentStartup);
+                File.WriteAllText(Path.Combine(store.Root, "state.json"), "{\"Images\":[\"旧截图.png\"]}");
+                var legacy = new StateStore(store.Root);
+                Check(!legacy.State.SilentStartup && legacy.State.Images.Single() == "旧截图.png");
+            });
             Run("显隐快捷键兼容旧配置，自定义组合键可保存恢复", delegate
             {
                 var store = new StateStore(Path.Combine(root, "toggle-shortcut-profile"));
